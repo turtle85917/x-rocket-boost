@@ -1,0 +1,69 @@
+/* 색을 바꾸고 싶으면 --xlr-color 값만 고치면 돼요. */
+.xlr-wrap {
+  --xlr-color: #ff7a00;
+  --xlr-tint: rgba(255, 122, 0, 0.1);
+  display: flex;
+  align-items: center;
+}
+
+.xlr-rocket {
+  all: unset;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  /* 원형 호버 영역은 아이콘 크기에 비례 (X 기준 18.75px 아이콘 → 34.75px 원) */
+  width: calc(var(--xlr-size, 18.75px) * 1.8533);
+  height: calc(var(--xlr-size, 18.75px) * 1.8533);
+  border-radius: 9999px;
+  color: var(--xlr-idle, rgb(113, 118, 123));
+  cursor: pointer;
+  transition: color 0.2s, background-color 0.2s;
+}
+
+.xlr-rocket svg {
+  width: var(--xlr-size, 18.75px);
+  height: var(--xlr-size, 18.75px);
+  overflow: visible;
+}
+
+.xlr-rocket .xlr-body,
+.xlr-rocket .xlr-window {
+  transition: fill 0.2s;
+}
+
+.xlr-rocket:hover {
+  color: var(--xlr-color);
+  background-color: var(--xlr-tint);
+}
+
+.xlr-rocket:focus-visible {
+  outline: 2px solid var(--xlr-color);
+  outline-offset: 1px;
+}
+
+/* 완료: 아이콘 모양은 그대로, 색만 채워요 */
+.xlr-rocket.done {
+  color: var(--xlr-color);
+}
+.xlr-rocket.done .xlr-body {
+  fill: currentColor;
+}
+.xlr-rocket.done .xlr-window {
+  fill: #fff;
+  stroke: #fff;
+}
+
+/* 처리 중 */
+.xlr-rocket.busy {
+  color: var(--xlr-color);
+  cursor: progress;
+}
+.xlr-rocket.busy svg {
+  animation: xlr-lift 0.7s ease-in-out infinite;
+}
+
+@keyframes xlr-lift {
+  0%, 100% { transform: translate(0, 0); opacity: 1; }
+  50% { transform: translate(1.5px, -1.5px); opacity: 0.55; }
+}
