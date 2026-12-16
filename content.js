@@ -2,18 +2,17 @@
   'use strict';
 
   // ─────────────────────────────────────────────────────────────
-  // X가 화면 구조를 바꿔서 버튼이 안 보이면 여기 선택자만 고치면 돼요.
+  // X가 화면 구조를 바꿔서 버튼이 안 보이면 여기만 고치면 돼요.
+  // (2026-12 개편 기준: data-testid 대신 data-engagement-action + aria-pressed)
   // ─────────────────────────────────────────────────────────────
+  const ACTION_ATTR = 'data-engagement-action';
   const SEL = {
-    article: 'article[data-testid="tweet"]',
     group: 'div[role="group"]',
-    like: '[data-testid="like"]',
-    unlike: '[data-testid="unlike"]',
-    retweet: '[data-testid="retweet"]',
-    unretweet: '[data-testid="unretweet"]',
-    retweetConfirm: '[data-testid="retweetConfirm"]',
-    unretweetConfirm: '[data-testid="unretweetConfirm"]',
-    bookmark: '[data-testid="bookmark"], [data-testid="removeBookmark"]',
+    article: 'article',
+    // 상세 페이지 본문 글은 이 요소의 tabindex가 -1이에요. (답글·타임라인은 0)
+    navStop: '[data-navigation-stop]',
+    // 재게시/재게시 취소 메뉴. 첫 번째 항목이 재게시(또는 취소), 두 번째가 인용이에요.
+    menuItem: '[role="menu"] [role="menuitem"]',
   };
 
   const BTN_CLASS = 'xlr-rocket';
@@ -44,7 +43,7 @@
     });
   }
 
-  // 여러 버튼을 빠르게 눌러도 리포스트 메뉴끼리 꼬이지 않게 하나씩 처리해요.
+  // 여러 버튼을 빠르게 눌러도 메뉴끼리 꼬이지 않게 하나씩 처리해요.
   let queue = Promise.resolve();
   function enqueue(task) {
     const run = queue.then(task, task);
@@ -53,76 +52,87 @@
   }
 
   function closeMenu() {
-    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    const target = document.activeElement || document;
+    target.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
   }
 
-  // ── 게시물 상태 ──────────────────────────────────────────────
-  // 기준은 게시물(article)이 아니라 액션 바(group)예요.
-  // 이미지 상세 화면처럼 액션 바가 article 밖에 있는 경우도 있어서요.
-  const isLiked = (g) => !!g.querySelector(SEL.unlike);
-  const isReposted = (g) => !!g.querySelector(SEL.unretweet);
+  // 액션 이름표가 붙은 요소 (래퍼 div일 수도, 버튼 자체일 수도 있어요)
+  const actionEl = (g, name) => g.querySelector(`[${ACTION_ATTR}="${name}"]`);
 
-  function repostButton(g) {
-    const b = g.querySelector(SEL.retweet);
-    if (!b || b.disabled || b.getAttribute('aria-disabled') === 'true') return null;
-    return b;
+  function actionButton(g, name) {
+    const el = actionEl(g, name);
+    if (!el) return null;
+    return el.tagName === 'BUTTON' ? el : el.querySelector('button');
+  }
+
+  const pressed = (btn) => !!btn && btn.getAttribute('aria-pressed') === 'true';
+
+  // ── 게시물 상태 ──────────────────────────────────────────────
+  const isLiked = (g) => pressed(actionButton(g, 'like'));
+  const isReposted = (g) => pressed(actionButton(g, 'retweet'));
+
+  function canRepost(g) {
+    const b = actionButton(g, 'retweet');
+    return !!b && !b.disabled && b.getAttribute('aria-disabled') !== 'true';
   }
 
   // 비공개 계정처럼 리포스트가 막힌 글은 좋아요만 되면 완료로 봐요.
-  const isDone = (g) => isLiked(g) && (isReposted(g) || !repostButton(g));
+  const isDone = (g) => isLiked(g) && (isReposted(g) || !canRepost(g));
 
   // ── 동작 ─────────────────────────────────────────────────────
-  async function boost(g) {
-    if (!isLiked(g)) {
-      const like = g.querySelector(SEL.like);
-      if (like) {
-        like.click();
-        await waitFor(() => isLiked(g));
-      }
-    }
+  async function toggleLike(g, want) {
+    if (isLiked(g) === want) return;
+    const btn = actionButton(g, 'like');
+    if (!btn) return;
+    btn.click();
+    await waitFor(() => isLiked(g) === want);
+  }
 
-    if (!isReposted(g)) {
-      const rt = repostButton(g);
-      if (rt) {
-        rt.click();
-        const confirm = await waitFor(() => document.querySelector(SEL.retweetConfirm));
-        if (confirm) {
-          confirm.click();
-          await waitFor(() => isReposted(g));
-        } else {
-          closeMenu();
-        }
-      }
+  // 재게시 버튼을 누르면 메뉴가 열리고, 첫 항목이 재게시(이미 했다면 재게시 취소)예요.
+  async function toggleRepost(g, want) {
+    if (isReposted(g) === want) return;
+    if (want && !canRepost(g)) return;
+    const btn = actionButton(g, 'retweet');
+    if (!btn) return;
+
+    btn.click();
+    const item = await waitFor(() =>
+      btn.getAttribute('aria-expanded') === 'true' && document.querySelector(SEL.menuItem)
+    );
+    if (item) {
+      item.click();
+      await waitFor(() => isReposted(g) === want);
+    } else {
+      closeMenu();
     }
+  }
+
+  // 메뉴가 닫히면 X가 포커스를 재게시 버튼으로 돌려놔서 흰 테두리가 남아요.
+  // 포커스가 이 액션 바 안에 남아 있으면 풀어 줘요. (복원이 조금 늦게 일어나서 몇 번 확인해요)
+  function releaseFocus(g) {
+    [0, 100, 300].forEach((ms) =>
+      setTimeout(() => {
+        const el = document.activeElement;
+        if (el && el !== document.body && g.contains(el)) el.blur();
+      }, ms)
+    );
+  }
+
+  async function boost(g) {
+    await toggleLike(g, true);
+    await toggleRepost(g, true);
   }
 
   // 완료 상태에서 다시 누르면 좋아요와 리포스트를 함께 취소해요.
   async function unboost(g) {
-    if (isLiked(g)) {
-      const unlike = g.querySelector(SEL.unlike);
-      if (unlike) {
-        unlike.click();
-        await waitFor(() => !isLiked(g));
-      }
-    }
-
-    if (isReposted(g)) {
-      const unrt = g.querySelector(SEL.unretweet);
-      if (unrt) {
-        unrt.click();
-        const confirm = await waitFor(() => document.querySelector(SEL.unretweetConfirm));
-        if (confirm) {
-          confirm.click();
-          await waitFor(() => !isReposted(g));
-        } else {
-          closeMenu();
-        }
-      }
-    }
+    await toggleLike(g, false);
+    await toggleRepost(g, false);
   }
 
   function render(g, btn) {
     const done = isDone(g);
+    // 값이 바뀔 때만 써요. (같은 값을 다시 써도 감시 장치가 반응해서 무한 반복이 생겨요)
+    if (btn.getAttribute('aria-pressed') === String(done)) return;
     btn.classList.toggle('done', done);
     btn.setAttribute('aria-pressed', String(done));
     const label = done ? LABEL_DONE : LABEL_IDLE;
@@ -151,6 +161,7 @@
       enqueue(() => action(g)).finally(() => {
         btn.classList.remove('busy');
         render(g, btn);
+        releaseFocus(g);
       });
     });
 
@@ -171,46 +182,31 @@
     return node;
   }
 
-  // 게시물 상세 페이지의 본문 글인지 확인해요. (그 아래 답글들은 타임라인과 같은 배치)
-  function isFocalArticle(article) {
-    if (article.getAttribute('tabindex') === '-1') return true;
-    const m = location.pathname.match(/\/status\/(\d+)/);
-    if (!m) return false;
-    const timeLink = article.querySelector('a[href*="/status/"] time');
-    const href = timeLink && timeLink.closest('a').getAttribute('href');
-    return !!href && new RegExp(`/status/${m[1]}$`).test(href);
+  // 상세 페이지 본문 글이거나 이미지 상세 화면(게시물 블록 밖의 액션 바)이면 true
+  function isDetailLayout(g) {
+    if (!g.closest(SEL.article)) return true;
+    const stop = g.closest(SEL.navStop);
+    return !!stop && stop.getAttribute('tabindex') === '-1';
   }
 
-  // 상세 페이지 본문과 이미지 상세 화면이면 true
-  function isDetailLayout(group) {
-    const article = group.closest(SEL.article);
-    return !article || isFocalArticle(article);
-  }
+  function place(g, wrap) {
+    // 상세: 공유하기 바로 왼쪽 / 타임라인: 북마크 바로 왼쪽
+    const target = isDetailLayout(g)
+      ? actionEl(g, 'share')
+      : actionEl(g, 'bookmark') || actionEl(g, 'share');
 
-  function place(group, wrap) {
-    const items = [...group.children].filter((c) => c !== wrap);
-    let anchor;
-
-    if (isDetailLayout(group)) {
-      // 상세: 공유하기(맨 오른쪽) 바로 왼쪽
-      anchor = items[items.length - 1];
-    } else {
-      // 타임라인: 북마크 바로 왼쪽 (없으면 공유하기 왼쪽)
-      const bookmark = group.querySelector(SEL.bookmark);
-      anchor = bookmark ? outerWrapper(bookmark, group) : items[items.length - 1];
-    }
-
-    if (!anchor) {
-      if (wrap.parentElement !== group) group.appendChild(wrap);
+    if (!target) {
+      if (wrap.parentElement !== g) g.appendChild(wrap);
       return;
     }
+    const anchor = outerWrapper(target, g);
     if (anchor.previousElementSibling !== wrap) {
       anchor.parentElement.insertBefore(wrap, anchor);
     }
   }
 
-  function inject(group) {
-    let wrap = group.querySelector(`.${WRAP_CLASS}`);
+  function inject(g) {
+    let wrap = g.querySelector(`.${WRAP_CLASS}`);
     let btn = wrap && wrap.querySelector(`.${BTN_CLASS}`);
     if (!wrap) {
       wrap = document.createElement('div');
@@ -219,17 +215,16 @@
       wrap.appendChild(btn);
     }
 
-    place(group, wrap);
+    place(g, wrap);
 
     // 색과 크기는 답글 아이콘을 따라가요.
-    // (이미지 상세 화면은 흰색이고, 상세 화면들은 아이콘이 22.5px로 더 커서요)
-    const neighborIcon = group.querySelector('[data-testid="reply"] svg');
-    if (neighborIcon) {
-      const c = getComputedStyle(neighborIcon).color;
+    const replyIcon = actionEl(g, 'reply')?.querySelector('svg');
+    if (replyIcon) {
+      const c = getComputedStyle(replyIcon).color;
       if (c && wrap.style.getPropertyValue('--xlr-idle') !== c) {
         wrap.style.setProperty('--xlr-idle', c);
       }
-      const w = neighborIcon.getBoundingClientRect().width;
+      const w = replyIcon.getBoundingClientRect().width;
       if (w > 0) {
         const size = `${Math.round(w * 100) / 100}px`;
         if (wrap.style.getPropertyValue('--xlr-size') !== size) {
@@ -238,7 +233,7 @@
       }
     }
 
-    if (!btn.classList.contains('busy')) render(group, btn);
+    if (!btn.classList.contains('busy')) render(g, btn);
   }
 
   // ── 무한 스크롤 대응 ──────────────────────────────────────────
@@ -246,8 +241,8 @@
   function scan() {
     scheduled = false;
     const groups = new Set();
-    document.querySelectorAll(`${SEL.like}, ${SEL.unlike}`).forEach((b) => {
-      const g = b.closest(SEL.group);
+    document.querySelectorAll(`[${ACTION_ATTR}="like"]`).forEach((el) => {
+      const g = el.closest(SEL.group);
       if (g) groups.add(g);
     });
     groups.forEach(inject);
@@ -262,7 +257,7 @@
     childList: true,
     subtree: true,
     attributes: true,
-    attributeFilter: ['data-testid'],
+    attributeFilter: ['aria-pressed'],
   });
 
   scheduleScan();
