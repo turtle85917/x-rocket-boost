@@ -1,18 +1,20 @@
 (() => {
   'use strict';
 
-  // ─────────────────────────────────────────────────────────────
-  // X가 화면 구조를 바꿔서 버튼이 안 보이면 여기만 고치면 돼요.
-  // (2026-12 개편 기준: data-testid 대신 data-engagement-action + aria-pressed)
-  // ─────────────────────────────────────────────────────────────
-  const ACTION_ATTR = 'data-engagement-action';
+  // X 화면에 따라 액션 이름이 래퍼에 있거나 버튼 자체에 있어요.
+  const ACTION = {
+    like: '[data-engagement-action="like"], [data-testid="like"], [data-testid="unlike"]',
+    retweet: '[data-engagement-action="retweet"], [data-engagement-action="repost"], [data-testid="retweet"], [data-testid="unretweet"]',
+    reply: '[data-engagement-action="reply"], [data-testid="reply"]',
+    bookmark: '[data-engagement-action="bookmark"], [data-testid="bookmark"], [data-testid="removeBookmark"]',
+    share: '[data-engagement-action="share"], [data-testid="share"]',
+  };
+  const CONFIRM = '[data-testid="retweetConfirm"], [data-testid="unretweetConfirm"]';
   const SEL = {
-    group: 'div[role="group"]',
+    group: '[role="group"]',
     article: 'article',
-    // 상세 페이지 본문 글은 이 요소의 tabindex가 -1이에요. (답글·타임라인은 0)
     navStop: '[data-navigation-stop]',
-    // 재게시/재게시 취소 메뉴. 첫 번째 항목이 재게시(또는 취소), 두 번째가 인용이에요.
-    menuItem: '[role="menu"] [role="menuitem"]',
+    menuItem: `[role="menu"] [role="menuitem"], ${CONFIRM}`,
   };
 
   const BTN_CLASS = 'xlr-rocket';
@@ -56,20 +58,24 @@
     target.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
   }
 
-  // 액션 이름표가 붙은 요소 (래퍼 div일 수도, 버튼 자체일 수도 있어요)
-  const actionEl = (g, name) => g.querySelector(`[${ACTION_ATTR}="${name}"]`);
+  const actionEl = (g, name) => g.querySelector(ACTION[name]);
 
   function actionButton(g, name) {
     const el = actionEl(g, name);
-    if (!el) return null;
-    return el.tagName === 'BUTTON' ? el : el.querySelector('button');
+    const selector = 'button, [role="button"]';
+    if(!el) return null;
+    return el.matches(selector) ? el : el.querySelector(selector);
   }
 
-  const pressed = (btn) => !!btn && btn.getAttribute('aria-pressed') === 'true';
+  // 구형 화면에서는 누르면 data-testid가 바뀌고, 신형에서는 aria-pressed가 바뀌어요.
+  function pressed(g, name) {
+    const btn = actionButton(g, name);
+    if(!btn) return false;
+    return btn.dataset.testid === 'un' + name || btn.getAttribute('aria-pressed') === 'true';
+  }
 
-  // ── 게시물 상태 ──────────────────────────────────────────────
-  const isLiked = (g) => pressed(actionButton(g, 'like'));
-  const isReposted = (g) => pressed(actionButton(g, 'retweet'));
+  const isLiked = (g) => pressed(g, 'like');
+  const isReposted = (g) => pressed(g, 'retweet');
 
   function canRepost(g) {
     const b = actionButton(g, 'retweet');
@@ -81,28 +87,56 @@
 
   // ── 동작 ─────────────────────────────────────────────────────
   async function toggleLike(g, want) {
-    if (isLiked(g) === want) return;
+    if(!g.isConnected || isLiked(g) === want) return;
     const btn = actionButton(g, 'like');
     if (!btn) return;
     btn.click();
-    await waitFor(() => isLiked(g) === want);
+    await waitFor(() => !g.isConnected || isLiked(g) === want);
   }
 
-  // 재게시 버튼을 누르면 메뉴가 열리고, 첫 항목이 재게시(이미 했다면 재게시 취소)예요.
-  async function toggleRepost(g, want) {
-    if (isReposted(g) === want) return;
-    if (want && !canRepost(g)) return;
-    const btn = actionButton(g, 'retweet');
-    if (!btn) return;
-
-    btn.click();
-    const item = await waitFor(() =>
-      btn.getAttribute('aria-expanded') === 'true' && document.querySelector(SEL.menuItem)
+  // 기존 메뉴나 인용을 누르지 않도록 새로 표시된 재게시 항목만 찾아요.
+  function visibleItems() {
+    return [...document.querySelectorAll(SEL.menuItem)].filter(item =>
+      item.getClientRects().length && !item.closest('[hidden], [aria-hidden="true"]')
     );
-    if (item) {
+  }
+
+  function repostItem(btn, before, want) {
+    const id = btn.getAttribute('aria-controls');
+    const menu = id && document.getElementById(id);
+    const confirm = want ? 'retweetConfirm' : 'unretweetConfirm';
+    const label = want
+      ? /^(재게시|리포스트|리트윗|repost|retweet|リポスト|リツイート)(하기|する)?$/i
+      : /^((재게시|리포스트|리트윗) (실행 )?취소(하기)?|undo (repost|retweet)|(リポスト|リツイート)を取り消す)$/i;
+    const items = visibleItems().filter(item => {
+      if(before.has(item) || item.matches('[aria-disabled="true"], :disabled')) return false;
+      if(menu && !menu.contains(item)) return false;
+      if(item.matches(CONFIRM)) return item.dataset.testid === confirm;
+      if(item.querySelector(CONFIRM) || item.parentElement.closest(CONFIRM)) return false;
+      if(!menu && btn.getAttribute('aria-expanded') !== 'true') return false;
+      return label.test((item.getAttribute('aria-label') || item.textContent).trim()) ||
+        !!item.querySelector('use[href="#icon-repost"]');
+    });
+    return items.length === 1 ? items[0] : null;
+  }
+
+  async function toggleRepost(g, want) {
+    if(!g.isConnected || isReposted(g) === want || !canRepost(g)) return;
+    const btn = actionButton(g, 'retweet');
+    const before = new Set(visibleItems());
+    btn.click();
+
+    // 메뉴가 열리면서 버튼 노드가 교체될 수 있어요.
+    const item = await waitFor(() => {
+      if(!g.isConnected || isReposted(g) === want) return true;
+      const current = actionButton(g, 'retweet');
+      return current && repostItem(current, before, want);
+    });
+    if(item === true) return;
+    if(item) {
       item.click();
-      await waitFor(() => isReposted(g) === want);
-    } else {
+      await waitFor(() => !g.isConnected || isReposted(g) === want);
+    } else if(actionButton(g, 'retweet')?.getAttribute('aria-expanded') === 'true') {
       closeMenu();
     }
   }
@@ -192,7 +226,7 @@
   function place(g, wrap) {
     // 상세: 공유하기 바로 왼쪽 / 타임라인: 북마크 바로 왼쪽
     const target = isDetailLayout(g)
-      ? actionEl(g, 'share')
+      ? actionEl(g, 'share') || actionEl(g, 'bookmark')
       : actionEl(g, 'bookmark') || actionEl(g, 'share');
 
     if (!target) {
@@ -241,7 +275,7 @@
   function scan() {
     scheduled = false;
     const groups = new Set();
-    document.querySelectorAll(`[${ACTION_ATTR}="like"]`).forEach((el) => {
+    document.querySelectorAll(ACTION.like).forEach((el) => {
       const g = el.closest(SEL.group);
       if (g) groups.add(g);
     });
@@ -257,7 +291,7 @@
     childList: true,
     subtree: true,
     attributes: true,
-    attributeFilter: ['aria-pressed'],
+    attributeFilter: ['aria-pressed', 'aria-disabled', 'disabled', 'data-testid', 'data-engagement-action'],
   });
 
   scheduleScan();

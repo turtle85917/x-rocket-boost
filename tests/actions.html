@@ -1,0 +1,132 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>로켓 버튼 테스트</title>
+<link rel="stylesheet" href="../content.css">
+<body>
+<pre></pre>
+<div role="menu"><button role="menuitem">다른 메뉴</button></div>
+<script src="../content.js"></script>
+<script>
+  // 이 파일을 브라우저로 열면 X에 접속하지 않고 실제 content.js를 테스트해요.
+  const log = document.querySelector('pre');
+  let errors = 0;
+  let wrongClicks = 0;
+  document.querySelector('[role="menuitem"]').onclick = () => wrongClicks++;
+
+  async function until(check, message) {
+    const start = performance.now();
+    while(!check()) {
+      if(performance.now() - start > 1200) throw Error(message);
+      await new Promise(requestAnimationFrame);
+    }
+  }
+
+  async function test(name, markup, {legacy, replace, disabled, liked} = {}) {
+    const article = document.createElement('article');
+    article.innerHTML = markup;
+    document.body.append(article);
+    const like = article.querySelector('[data-testid="like"], [data-engagement-action="like"] button');
+    const rt = article.querySelector('[data-testid="retweet"], [data-engagement-action="retweet"]');
+    const bookmark = article.querySelector('[data-testid="bookmark"], [data-testid="removeBookmark"], [data-engagement-action="bookmark"]');
+    const clicks = [];
+    const set = (button, action, active) => {
+      if(legacy) button.dataset.testid = active ? 'un' + action : action;
+      else button.setAttribute('aria-pressed', String(active));
+    };
+    let menu;
+    let reposted = false;
+    let active = !!liked;
+    set(like, 'like', active);
+    set(rt, 'retweet', false);
+    rt.disabled = !!disabled;
+    like.onclick = () => {
+      clicks.push('like');
+      active = !active;
+      set(like, 'like', active);
+    };
+    function openMenu() {
+      let trigger = this;
+      if(replace) {
+        trigger = this.cloneNode(true);
+        trigger.onclick = openMenu;
+        this.replaceWith(trigger);
+      }
+      trigger.setAttribute('aria-expanded', 'true');
+      menu = document.createElement('div');
+      menu.role = 'menu';
+      menu.innerHTML = '<button role="menuitem">인용</button><button role="menuitem"></button>';
+      menu.firstChild.onclick = () => wrongClicks++;
+      const confirm = menu.lastChild;
+      confirm.textContent = reposted ? '재게시 취소' : '재게시';
+      if(legacy) {
+        confirm.dataset.testid = reposted ? 'unretweetConfirm' : 'retweetConfirm';
+        confirm.textContent = reposted ? 'Undo repost' : 'Repost';
+      }
+      confirm.onclick = () => {
+        clicks.push('rt');
+        reposted = !reposted;
+        set(trigger, 'retweet', reposted);
+        trigger.removeAttribute('aria-expanded');
+        menu.remove();
+      };
+      document.body.append(menu);
+    }
+    rt.onclick = openMenu;
+    try {
+      await until(() => article.querySelector('.xlr-rocket'), '버튼 누락');
+      const rocket = article.querySelector('.xlr-rocket');
+      const anchor = legacy ? bookmark.parentElement : bookmark;
+      if(!anchor.previousElementSibling?.contains(rocket)) throw Error('위치 오류');
+      for(const want of [true, false]) {
+        rocket.click();
+        rocket.click(); // 처리 중 연속 클릭은 무시
+        await until(() => !rocket.classList.contains('busy'), '처리 지연');
+        if(active !== want || reposted !== (want && !disabled) || rocket.ariaPressed !== String(want))
+          throw Error('상태 불일치');
+        if(article.querySelectorAll('.xlr-rocket').length !== 1) throw Error('중복 삽입');
+      }
+      const expected = disabled ? 'like,like' : liked ? 'rt,like,rt' : 'like,rt,like,rt';
+      if(clicks.join() !== expected) throw Error('클릭 순서 오류');
+      if(legacy) {
+        // X 자체 버튼의 상태만 바뀌는 경우에도 로켓이 동기화되어야 해요.
+        set(like, 'like', true);
+        set(rt, 'retweet', true);
+        await until(() => rocket.ariaPressed === 'true', '외부 변경 미반영');
+        set(like, 'like', false);
+        await until(() => rocket.ariaPressed === 'false', '외부 취소 미반영');
+      }
+      log.textContent += 'PASS ' + name + '\n';
+    } catch(error) {
+      errors++;
+      log.textContent += 'FAIL ' + name + ' ' + error.message + '\n';
+    } finally {
+      menu?.remove();
+      article.remove();
+    }
+  }
+
+  (async () => {
+    const bar = `<div role="group">
+      <span data-engagement-action="like"><button>좋아요</button></span>
+      <button data-engagement-action="retweet">재게시</button>
+      <button data-engagement-action="bookmark">북마크</button>
+    </div>`;
+    const timeline = `<div role="group">
+      <div><button data-testid="reply">답글</button></div>
+      <div><button data-testid="retweet" aria-haspopup="menu" aria-expanded="false">재게시</button></div>
+      <div><button data-testid="like">마음에 들어요</button></div>
+      <div><button>Grok 작업</button></div>
+      <div><button data-testid="bookmark">북마크</button></div>
+      <div><button aria-haspopup="menu">게시물 공유하기</button></div>
+    </div>`;
+    await test('X 홈 화면', timeline, {legacy:true});
+    await test('좋아요와 북마크가 있는 글', timeline.replace('"bookmark"', '"removeBookmark"'), {legacy:true, liked:true});
+    await test('재게시 비활성', bar, {disabled:true});
+    await test('기존 화면에서 재게시 비활성', timeline, {legacy:true, disabled:true});
+    await test('좋아요만 누른 게시물', bar, {liked:true});
+    await test('재게시 버튼 교체', bar, {replace:true});
+    await test('그룹 태그 변경', bar.replaceAll('div', 'section'));
+    if(wrongClicks) log.textContent += 'FAIL 다른 메뉴 또는 인용 클릭 ' + wrongClicks + '\n';
+    document.title = errors || wrongClicks ? 'Done: FAIL' : 'Done: PASS';
+  })();
+</script>
