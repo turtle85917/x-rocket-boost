@@ -2,6 +2,9 @@
 .xlr-wrap {
   --xlr-color: #ff7a00;
   --xlr-tint: rgba(255, 122, 0, 0.1);
+  /* 호버 영역이 홈 버튼 줄을 늘리지 않게 아이콘 높이만 차지해요. */
+  height: var(--xlr-size, 18.75px);
+  align-self: center;
   display: flex;
   align-items: center;
 }
