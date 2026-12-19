@@ -105,6 +105,37 @@
     }
   }
 
+  async function testLayout(name, markup, anchorSelector) {
+    const root = document.createElement('div');
+    root.innerHTML = markup;
+    document.body.append(root);
+    const anchor = root.querySelector(anchorSelector);
+    const group = anchor.closest('[role="group"]');
+    group.style.display = 'flex';
+    group.style.gap = '4px';
+    // 홈의 기본 버튼 높이는 20px이고, 상세 화면은 48px로 고정돼요.
+    for(const button of group.querySelectorAll('button')) button.style.height = '20px';
+    if(root.querySelector('article[tabindex="-1"], [role="dialog"]')) group.style.height = '48px';
+    const grok = group.querySelector('[aria-label="Grok 작업"]');
+    const height = group.getBoundingClientRect().height;
+    try {
+      await until(() => group.querySelector('.xlr-wrap'), '로켓 누락');
+      const wrap = group.querySelector('.xlr-wrap');
+      if(anchor.parentElement.previousElementSibling !== wrap) throw Error('위치 오류');
+      if(grok && !group.style.height) {
+        const center = el => el.getBoundingClientRect().top + el.getBoundingClientRect().height / 2;
+        if(group.getBoundingClientRect().height !== height ||
+           Math.abs(center(grok) - center(wrap.querySelector('svg'))) > 1) throw Error('수직 정렬 오류');
+      }
+      log.textContent += 'PASS ' + name + '\n';
+    } catch(error) {
+      errors++;
+      log.textContent += 'FAIL ' + name + ' ' + error.message + '\n';
+    } finally {
+      root.remove();
+    }
+  }
+
   (async () => {
     const bar = `<div role="group">
       <span data-engagement-action="like"><button>좋아요</button></span>
@@ -115,9 +146,9 @@
       <div><button data-testid="reply">답글</button></div>
       <div><button data-testid="retweet" aria-haspopup="menu" aria-expanded="false">재게시</button></div>
       <div><button data-testid="like">마음에 들어요</button></div>
-      <div><button>Grok 작업</button></div>
+      <div><button aria-label="Grok 작업">Grok 작업</button></div>
       <div><button data-testid="bookmark">북마크</button></div>
-      <div><button aria-haspopup="menu">게시물 공유하기</button></div>
+      <div><button aria-label="게시물 공유하기" aria-haspopup="menu">공유</button></div>
     </div>`;
     await test('X 홈 화면', timeline, {legacy:true});
     await test('좋아요와 북마크가 있는 글', timeline.replace('"bookmark"', '"removeBookmark"'), {legacy:true, liked:true});
@@ -126,6 +157,13 @@
     await test('좋아요만 누른 게시물', bar, {liked:true});
     await test('재게시 버튼 교체', bar, {replace:true});
     await test('그룹 태그 변경', bar.replaceAll('div', 'section'));
+    const share = '[aria-label="게시물 공유하기"]';
+    const post = `<article tabindex="-1">${timeline}</article>`;
+    const photo = timeline.replace('<div><button data-testid="bookmark">북마크</button></div>', '');
+    await testLayout('홈 높이 유지', `<article tabindex="0">${timeline}</article>`, '[data-testid="bookmark"]');
+    await testLayout('게시물 본문', post, share);
+    await testLayout('사진 하단', `<div role="dialog">${photo}</div>`, share);
+    await testLayout('사진 옆 패널', `<div role="dialog">${post}</div>`, share);
     if(wrongClicks) log.textContent += 'FAIL 다른 메뉴 또는 인용 클릭 ' + wrongClicks + '\n';
     document.title = errors || wrongClicks ? 'Done: FAIL' : 'Done: PASS';
   })();

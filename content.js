@@ -13,7 +13,7 @@
   const SEL = {
     group: '[role="group"]',
     article: 'article',
-    navStop: '[data-navigation-stop]',
+    detail: 'article[tabindex="-1"], [data-navigation-stop][tabindex="-1"], [role="dialog"]',
     menuItem: `[role="menu"] [role="menuitem"], ${CONFIRM}`,
   };
 
@@ -216,18 +216,25 @@
     return node;
   }
 
-  // 상세 페이지 본문 글이거나 이미지 상세 화면(게시물 블록 밖의 액션 바)이면 true
-  function isDetailLayout(g) {
-    if (!g.closest(SEL.article)) return true;
-    const stop = g.closest(SEL.navStop);
-    return !!stop && stop.getAttribute('tabindex') === '-1';
+  function shareEl(g) {
+    const share = actionEl(g, 'share');
+    if(share) return share;
+
+    // data-testid가 없는 공유 메뉴는 좋아요 뒤에 있어요. 앞쪽 재게시 메뉴는 제외해요.
+    const like = actionEl(g, 'like');
+    if(!like) return null;
+    const menus = g.querySelectorAll('button[aria-haspopup="menu"]');
+    return Array.from(menus).findLast(btn =>
+      like.compareDocumentPosition(btn) & Node.DOCUMENT_POSITION_FOLLOWING
+    );
   }
 
   function place(g, wrap) {
-    // 상세: 공유하기 바로 왼쪽 / 타임라인: 북마크 바로 왼쪽
-    const target = isDetailLayout(g)
-      ? actionEl(g, 'share') || actionEl(g, 'bookmark')
-      : actionEl(g, 'bookmark') || actionEl(g, 'share');
+    // 사진 하단과 옆 패널은 같은 대화상자 안에 있지만 각각 별도의 액션 바예요.
+    const detail = !g.closest(SEL.article) || g.closest(SEL.detail);
+    const target = detail
+      ? shareEl(g) || actionEl(g, 'bookmark')
+      : actionEl(g, 'bookmark') || shareEl(g);
 
     if (!target) {
       if (wrap.parentElement !== g) g.appendChild(wrap);
@@ -291,7 +298,7 @@
     childList: true,
     subtree: true,
     attributes: true,
-    attributeFilter: ['aria-pressed', 'aria-disabled', 'disabled', 'data-testid', 'data-engagement-action'],
+    attributeFilter: ['aria-pressed', 'aria-disabled', 'disabled', 'data-testid', 'data-engagement-action', 'aria-haspopup', 'tabindex'],
   });
 
   scheduleScan();
